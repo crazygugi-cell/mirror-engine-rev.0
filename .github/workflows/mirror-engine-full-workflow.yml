@@ -1,7 +1,9 @@
 name: Mirror Engine 풀 워크플로우 (CI/CD)
+
 on:
   push:
     branches: [ main ]
+    tags: ['v*']
   pull_request:
     branches: [ main ]
 
@@ -64,41 +66,72 @@ jobs:
           name: test-reports
           path: app/build/reports/
 
-  # 3. 릴리스 Job (main 브랜치 푸시 시)
+  # 3. 릴리스 Job (태그 푸시 시)
   release:
     needs: [build, test]
-    if: github.ref == 'refs/heads/main'
+    if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+
       - name: 다운로드 APK
         uses: actions/download-artifact@v4
         with:
           name: mirror-engine-apks
-      
+          path: mirror-artifacts
+        
+      - name: 모아서 Release용 디렉터리로 복사
+        run: |
+          mkdir -p apks
+          find mirror-artifacts -type f -name '*.apk' -exec cp {} apks/ \;
+
+      - name: List APKs
+        run: |
+          echo "APKs in apks/:" 
+          ls -lah apks || true
+
       - name: GitHub Release 생성
         uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/')
         with:
           files: |
-            *.apk
+            apks/*.apk
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  # 4. 배포 Job (Firebase 등)
+  # 4. 배포 Job (main 브랜치 푸시 시)
   deploy:
     needs: [build, test]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+      
       - name: 다운로드 APK
         uses: actions/download-artifact@v4
         with:
           name: mirror-engine-apks
-      
+          path: mirror-artifacts
+        
+      - name: Pick debug APK
+        id: pick_apk
+        run: |
+          mkdir -p apks
+          # Prefer debug APKs if present
+          find mirror-artifacts -type f -iname '*debug*.apk' -exec cp {} apks/ \;
+          # Fallback: copy any apk
+          if [ -z "$(ls -A apks 2>/dev/null)" ]; then
+            find mirror-artifacts -type f -iname '*.apk' -exec cp {} apks/ \;
+          fi
+          APK_PATH=$(ls apks/*.apk 2>/dev/null | head -n1 || true)
+          echo "apk=${APK_PATH}" >> $GITHUB_OUTPUT
+
+      - name: Show picked APK
+        run: ls -lah ${{ steps.pick_apk.outputs.apk }} || true
+
       - name: Firebase App Distribution
         uses: wzieba/Firebase-Distribution-Github-Action@v1
         with:
           appId: ${{ secrets.FIREBASE_APP_ID }}
           serviceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
-          file: app-debug.apk
+          file: ${{ steps.pick_apk.outputs.apk }}
