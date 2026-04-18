@@ -1,0 +1,104 @@
+name: Mirror Engine 풀 워크플로우 (CI/CD)
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  # 1. 빌드 Job (기존 워크플로우 확장)
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      
+      - name: JDK 17 설정
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      
+      - name: gradlew 권한 부여
+        run: chmod +x gradlew
+      
+      - name: 디버그 APK 빌드
+        run: ./gradlew assembleDebug
+      
+      - name: 릴리스 APK 빌드 (키스토어 필요)
+        run: ./gradlew assembleRelease
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+      
+      - name: APK 업로드
+        uses: actions/upload-artifact@v4
+        with:
+          name: mirror-engine-apks
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            app/build/outputs/apk/release/*.apk
+
+  # 2. 테스트 Job (빌드 후 실행)
+  test:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      
+      - name: JDK 17 설정
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: temurin
+          cache: gradle
+      
+      - name: 유닛 테스트 실행
+        run: ./gradlew test
+      
+      - name: 테스트 보고서 업로드
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: app/build/reports/
+
+  # 3. 릴리스 Job (main 브랜치 푸시 시)
+  release:
+    needs: [build, test]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: 다운로드 APK
+        uses: actions/download-artifact@v4
+        with:
+          name: mirror-engine-apks
+      
+      - name: GitHub Release 생성
+        uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          files: |
+            *.apk
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # 4. 배포 Job (Firebase 등)
+  deploy:
+    needs: [build, test]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: 다운로드 APK
+        uses: actions/download-artifact@v4
+        with:
+          name: mirror-engine-apks
+      
+      - name: Firebase App Distribution
+        uses: wzieba/Firebase-Distribution-Github-Action@v1
+        with:
+          appId: ${{ secrets.FIREBASE_APP_ID }}
+          serviceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          file: app-debug.apk
